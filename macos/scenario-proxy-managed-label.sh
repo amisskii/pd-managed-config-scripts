@@ -1,77 +1,54 @@
 #!/usr/bin/env bash
-# Scenario: Proxy Managed Label (Issue #15206)
-# Sets up proxy settings via managed configuration with locked fields,
-# so the UI shows a "managed-by" label on the Proxy page.
+# Scenario: Proxy managed configuration (Issue #15206)
+# Sheet row: "Proxy now supports managed configuration"
+# Locks the HTTP and HTTPS proxy, leaves the mode and the no-proxy list as plain defaults,
+# and seeds user values, so each managed/unmanaged combination shows on the Proxy page.
 #
-# Usage:
-#   ./scenario-proxy-managed-label.sh [community|redhat]
-#   PD_BUILD=redhat ./scenario-proxy-managed-label.sh
-# Defaults to "community" (Podman Desktop). Use "redhat" for the
-# Red Hat build of Podman Desktop.
+#   proxy.enabled - default only (1 = Manual), user can change it
+#   proxy.http    - default + locked, user value is ignored
+#   proxy.https   - default + locked
+#   proxy.no      - default + user value, user value wins
+#
+# Usage: sudo ./scenario-proxy-managed-label.sh [community|redhat]
 
-set -euo pipefail
+. "$(dirname "$0")/lib/common.sh"
+pd_init "$@"
+pd_reset_config_files
 
-BUILD="${1:-${PD_BUILD:-community}}"
-
-case "$BUILD" in
-  community)
-    MANAGED_DIR="/Library/Application Support/io.podman_desktop.PodmanDesktop"
-    USER_CONFIG_SUBPATH="containers/podman-desktop"
-    ;;
-  redhat)
-    MANAGED_DIR="/Library/Application Support/com.redhat.PodmanDesktop"
-    USER_CONFIG_SUBPATH="redhat/podman-desktop"
-    ;;
-  *)
-    echo "Unknown build '$BUILD'. Use 'community' or 'redhat'." >&2
-    exit 1
-    ;;
-esac
-
-# sudo resets $HOME to root's home; resolve the invoking user's home instead
-REAL_HOME="$HOME"
-if [ -n "${SUDO_USER:-}" ]; then
-    REAL_HOME=$(eval echo "~$SUDO_USER")
-fi
-
-DEFAULT_SETTINGS_DIR="$MANAGED_DIR"
-DEFAULT_SETTINGS_FILE="$DEFAULT_SETTINGS_DIR/default-settings.json"
-LOCKED_FILE="$DEFAULT_SETTINGS_DIR/locked.json"
-USER_SETTINGS_DIR="$REAL_HOME/.local/share/$USER_CONFIG_SUBPATH/configuration"
-USER_SETTINGS_FILE="$USER_SETTINGS_DIR/settings.json"
-
-# Clean up existing files
-rm -f "$USER_SETTINGS_FILE" 2>/dev/null || true
-rm -f "$LOCKED_FILE" 2>/dev/null || true
-rm -f "$DEFAULT_SETTINGS_FILE" 2>/dev/null || true
-
-# Create directories
-mkdir -p "$DEFAULT_SETTINGS_DIR"
-mkdir -p "$USER_SETTINGS_DIR"
-
-# Write default-settings.json with proxy values
-cat > "$DEFAULT_SETTINGS_FILE" <<'EOF'
+pd_write "$USER_SETTINGS_FILE" <<'EOF'
 {
-  "proxy.http": "http://example.com:8080",
-  "proxy.https": "http://example.com:8080",
-  "proxy.no": "localhost"
+  "proxy.http": "http://user-proxy.local:3128",
+  "proxy.no": "user-defined-no-proxy.local"
 }
 EOF
 
-# Write locked.json to lock proxy settings
-cat > "$LOCKED_FILE" <<'EOF'
+pd_write "$DEFAULT_SETTINGS_FILE" <<'EOF'
 {
-  "locked": ["proxy.http", "proxy.https", "proxy.no"]
+  "proxy.enabled": 1,
+  "proxy.http": "http://managed-proxy.example.com:8080",
+  "proxy.https": "https://managed-proxy.example.com:8443",
+  "proxy.no": "localhost,127.0.0.1,.example.com"
 }
 EOF
 
-# Restore ownership of user-scoped files when run via sudo
-if [ -n "${SUDO_USER:-}" ]; then
-    chown -R "$SUDO_USER" "$REAL_HOME/.local/share/$USER_CONFIG_SUBPATH" 2>/dev/null || true
-fi
+pd_write "$LOCKED_FILE" <<'EOF'
+{
+  "locked": ["proxy.http", "proxy.https"]
+}
+EOF
 
-echo "Proxy managed label config applied. (build: $BUILD)"
-echo "  default-settings.json : $DEFAULT_SETTINGS_FILE"
-echo "  locked.json           : $LOCKED_FILE"
-echo ""
-echo "Start Podman Desktop and check the Proxy page for managed-by labels."
+pd_validate "$USER_SETTINGS_FILE" "$DEFAULT_SETTINGS_FILE" "$LOCKED_FILE"
+pd_fix_ownership
+pd_print_files "$USER_SETTINGS_FILE" "$DEFAULT_SETTINGS_FILE" "$LOCKED_FILE"
+
+cat <<'EOF'
+Verify in Settings > Proxy:
+  Proxy configuration dropdown - "Manual", not managed, can be changed
+  Web Proxy (HTTP)             - http://managed-proxy.example.com:8080, managed label, field disabled
+                                 (the user value http://user-proxy.local:3128 is ignored)
+  Secure Web Proxy (HTTPS)     - https://managed-proxy.example.com:8443, managed label, field disabled
+  Bypass proxy settings        - user-defined-no-proxy.local, not managed, editable
+Then switch the dropdown to "Disabled" and back: the locked fields stay disabled.
+Podman machine: the locked values are passed to the machine on its next start
+(podman machine ssh env | grep -i proxy).
+EOF
