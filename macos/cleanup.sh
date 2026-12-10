@@ -1,72 +1,70 @@
 #!/usr/bin/env bash
-# Cleanup: Remove all Podman Desktop configuration and app data
-# Run this between test scenarios to reset to a clean state.
+# Cleanup: undo what the scenario scripts changed.
+#   - deletes every file the scenarios created (managed JSON files, test plists,
+#     registries.conf, the env/file test extension, ...)
+#   - puts back every file that existed before the first scenario ran (for example a real,
+#     administrator-deployed default-settings.json or your own settings.json)
 #
 # Usage:
-#   ./cleanup.sh [community|redhat]
-#   PD_BUILD=redhat ./cleanup.sh
-# Defaults to "community" (Podman Desktop). Use "redhat" for the
-# Red Hat build of Podman Desktop.
+#   sudo ./cleanup.sh [community|redhat] [--wipe-app-data]
+#
+# --wipe-app-data also removes the Electron app data folder and the whole
+# ~/.local/share/<build> data folder (installed extensions, extension storage, logs) for a
+# first-start state, as earlier versions of this script always did. Your original
+# settings.json is still restored afterwards.
 
-BUILD="${1:-${PD_BUILD:-community}}"
+. "$(dirname "$0")/lib/common.sh"
+WIPE=false
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --wipe-app-data) WIPE=true ;;
+    *) ARGS+=("$arg") ;;
+  esac
+done
+pd_init "${ARGS[@]+"${ARGS[@]}"}"
 
-case "$BUILD" in
-  community)
-    MANAGED_DIR="/Library/Application Support/io.podman_desktop.PodmanDesktop"
-    USER_CONFIG_SUBPATH="containers/podman-desktop"
-    APP_DATA_NAME="Podman Desktop"
-    ;;
-  redhat)
-    MANAGED_DIR="/Library/Application Support/com.redhat.PodmanDesktop"
-    USER_CONFIG_SUBPATH="redhat/podman-desktop"
-    APP_DATA_NAME="Red Hat build of Podman Desktop"
-    ;;
-  *)
-    echo "Unknown build '$BUILD'. Use 'community' or 'redhat'." >&2
-    exit 1
-    ;;
-esac
-
-# sudo resets $HOME to root's home; resolve the invoking user's home instead
-REAL_HOME="$HOME"
-if [ -n "${SUDO_USER:-}" ]; then
-    REAL_HOME=$(eval echo "~$SUDO_USER")
+if [ ! -d "$BACKUP_DIR" ] && [ "$WIPE" = false ]; then
+  echo "Nothing to clean up for build '$BUILD' (no $BACKUP_DIR)."
+  exit 0
 fi
 
-DEFAULT_SETTINGS_DIR="$MANAGED_DIR"
-DEFAULT_SETTINGS_FILE="$DEFAULT_SETTINGS_DIR/default-settings.json"
-LOCKED_FILE="$DEFAULT_SETTINGS_DIR/locked.json"
-USER_SETTINGS_DIR="$REAL_HOME/.local/share/$USER_CONFIG_SUBPATH/configuration"
-USER_SETTINGS_FILE="$USER_SETTINGS_DIR/settings.json"
+# 1. Delete the files the scenarios created
+if [ -f "$CREATED_LIST" ]; then
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if [ -e "$file" ]; then
+      rm -f "$file"
+      echo "Removed  $file"
+    fi
+  done <"$CREATED_LIST"
+fi
+rm -rf "$REAL_HOME/.pdtest-mc"
 
-# Electron app data
-APP_DATA_DIR="$REAL_HOME/Library/Application Support/$APP_DATA_NAME"
-
-# XDG-style data directory (the whole tree)
-XDG_DATA_DIR="$REAL_HOME/.local/share/$USER_CONFIG_SUBPATH"
-
-# Remove managed config files
-rm -f "$DEFAULT_SETTINGS_FILE" 2>/dev/null || true
-rm -f "$LOCKED_FILE" 2>/dev/null || true
-
-# Remove user settings
-rm -f "$USER_SETTINGS_FILE" 2>/dev/null || true
-
-# Remove Electron app data (logs, caches, state, etc.)
-if [ -d "$APP_DATA_DIR" ]; then
-    rm -rf "$APP_DATA_DIR"
-    echo "Removed Electron app data: $APP_DATA_DIR"
+# 2. Optional full reset of the app data
+if [ "$WIPE" = true ]; then
+  for dir in "$APP_DATA_DIR" "$USER_DATA_DIR"; do
+    if [ -d "$dir" ]; then
+      rm -rf "$dir"
+      echo "Removed  $dir"
+    fi
+  done
 fi
 
-# Remove XDG data directory (plugins, extensions-storage, contributions, etc.)
-if [ -d "$XDG_DATA_DIR" ]; then
-    rm -rf "$XDG_DATA_DIR"
-    echo "Removed XDG data dir:      $XDG_DATA_DIR"
+# 3. Restore the originals
+if [ -d "$BACKUP_DIR/files" ]; then
+  while IFS= read -r -d '' backup; do
+    original="${backup#"$BACKUP_DIR/files"}"
+    mkdir -p "$(dirname "$original")"
+    cp -p "$backup" "$original"
+    echo "Restored $original"
+  done < <(find "$BACKUP_DIR/files" -type f -print0)
 fi
 
+if [ -n "${SUDO_USER:-}" ] && [ -z "$TEST_ROOT" ] && [ -d "$USER_DATA_DIR" ]; then
+  chown -R "$SUDO_USER" "$USER_DATA_DIR" 2>/dev/null || true
+fi
+
+rm -rf "$BACKUP_DIR"
 echo ""
-echo "Cleanup complete. (build: $BUILD) Removed:"
-echo "  $DEFAULT_SETTINGS_FILE"
-echo "  $LOCKED_FILE"
-echo "  $APP_DATA_DIR"
-echo "  $XDG_DATA_DIR"
+echo "Cleanup complete (build: $BUILD). Quit and restart $APP_NAME to load the restored configuration."

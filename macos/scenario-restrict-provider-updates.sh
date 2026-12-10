@@ -1,83 +1,49 @@
 #!/usr/bin/env bash
 # Scenario: Restrict Provider Updates (PR #17878, closes #17877, #16484)
-# Sets providers.allowUpdate to an allow-list of extension IDs that may
-# register provider engine updates. Default is ["*"] (allow all);
-# [] blocks all; ["podman-desktop.podman"] allows only Podman.
-# This scenario blocks all providers from showing the update button.
+# Sheet row: "Disable providers update option". The sheet names the key
+# providers.disableUpdate; that key does not exist in current builds. It was
+# replaced by the providers.allowUpdate allow-list used here.
 #
-# Usage:
-#   ./scenario-restrict-provider-updates.sh [community|redhat]
-#   PD_BUILD=redhat ./scenario-restrict-provider-updates.sh
-# Defaults to "community" (Podman Desktop). Use "redhat" for the
-# Red Hat build of Podman Desktop.
+# providers.allowUpdate lists the extension IDs that may register provider engine updates.
+# Default is ["*"] (allow all); [] blocks all; ["podman-desktop.podman"] allows only Podman.
+#
+# Usage: sudo ./scenario-restrict-provider-updates.sh [community|redhat] [none|podman]
+#   none   (default) block every provider update
+#   podman allow only the Podman extension
 
-set -euo pipefail
-
-BUILD="${1:-${PD_BUILD:-community}}"
-
-case "$BUILD" in
-  community)
-    MANAGED_DIR="/Library/Application Support/io.podman_desktop.PodmanDesktop"
-    USER_CONFIG_SUBPATH="containers/podman-desktop"
-    ;;
-  redhat)
-    MANAGED_DIR="/Library/Application Support/com.redhat.PodmanDesktop"
-    USER_CONFIG_SUBPATH="redhat/podman-desktop"
-    ;;
-  *)
-    echo "Unknown build '$BUILD'. Use 'community' or 'redhat'." >&2
-    exit 1
-    ;;
+. "$(dirname "$0")/lib/common.sh"
+pd_init "${1:-}"
+MODE="${2:-none}"
+case "$MODE" in
+  none) ALLOW='[]' ;;
+  podman) ALLOW='["podman-desktop.podman"]' ;;
+  *) echo "Unknown mode '$MODE'. Use 'none' or 'podman'." >&2; exit 1 ;;
 esac
+pd_reset_config_files
 
-# sudo resets $HOME to root's home; resolve the invoking user's home instead
-REAL_HOME="$HOME"
-if [ -n "${SUDO_USER:-}" ]; then
-    REAL_HOME=$(eval echo "~$SUDO_USER")
-fi
-
-DEFAULT_SETTINGS_DIR="$MANAGED_DIR"
-DEFAULT_SETTINGS_FILE="$DEFAULT_SETTINGS_DIR/default-settings.json"
-LOCKED_FILE="$DEFAULT_SETTINGS_DIR/locked.json"
-USER_SETTINGS_DIR="$REAL_HOME/.local/share/$USER_CONFIG_SUBPATH/configuration"
-USER_SETTINGS_FILE="$USER_SETTINGS_DIR/settings.json"
-
-# Clean up existing files
-rm -f "$USER_SETTINGS_FILE" 2>/dev/null || true
-rm -f "$LOCKED_FILE" 2>/dev/null || true
-rm -f "$DEFAULT_SETTINGS_FILE" 2>/dev/null || true
-
-# Create directories
-mkdir -p "$DEFAULT_SETTINGS_DIR"
-mkdir -p "$USER_SETTINGS_DIR"
-
-# Write default-settings.json (block all provider updates)
-cat > "$DEFAULT_SETTINGS_FILE" <<'EOF'
+pd_write "$DEFAULT_SETTINGS_FILE" <<EOF
 {
-  "providers.allowUpdate": []
+  "providers.allowUpdate": $ALLOW
 }
 EOF
 
-# Write locked.json
-cat > "$LOCKED_FILE" <<'EOF'
+pd_write "$LOCKED_FILE" <<'EOF'
 {
   "locked": ["providers.allowUpdate"]
 }
 EOF
 
-# Restore ownership of user-scoped files when run via sudo
-if [ -n "${SUDO_USER:-}" ]; then
-    chown -R "$SUDO_USER" "$REAL_HOME/.local/share/$USER_CONFIG_SUBPATH" 2>/dev/null || true
-fi
+pd_validate "$DEFAULT_SETTINGS_FILE" "$LOCKED_FILE"
+pd_fix_ownership
+pd_print_files "$DEFAULT_SETTINGS_FILE" "$LOCKED_FILE"
 
-echo "Provider updates restricted via managed config (allow-list: none). (build: $BUILD)"
-echo "  default-settings.json : $DEFAULT_SETTINGS_FILE"
-echo "  locked.json           : $LOCKED_FILE"
-echo ""
-echo "Start Podman Desktop and check the Resources page - the update"
-echo "button should not appear on any provider card."
-echo "Check logs for: Provider update registration blocked for extension"
-echo "'<id>' by providers.allowUpdate configuration"
-echo ""
-echo "To allow only specific providers instead, replace [] above with"
-echo "e.g. [\"podman-desktop.podman\"]."
+cat <<EOF
+providers.allowUpdate = $ALLOW
+Verify:
+  - Settings > Resources: no update button on provider cards that are not allowed
+    (mode none: no card at all; mode podman: only the Podman card may show one)
+  - Logs contain: Provider update registration blocked for extension '<id>'
+    by providers.allowUpdate configuration
+Tip: an update only shows when one exists. To provoke one, install an older Podman or
+Compose version first, as the upstream e2e test does.
+EOF
